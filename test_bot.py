@@ -1,0 +1,153 @@
+import contextlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+from threading import Event
+import unittest
+from unittest.mock import patch
+
+from bot import API_HOST, ApiError, Telegram, reply_for_update, run, text_reply
+
+
+def message(text, *, id=1, date=41, chat_type="private", sender=51, chat=51, is_bot=False):
+    return {"update_id": id, "message": {
+        "chat": {"id": chat, "type": chat_type}, "from": {"id": sender, "is_bot": is_bot},
+        "text": text, "date": date,
+    }}
+
+
+class FakeApi:
+    def __init__(self, stop, batches):
+        self.stop, self.batches, self.sent, self.off = stop, iter(batches), [], []
+
+    def poll(self, offset, seconds, timeout):
+        self.off.append(offset)
+        batch = next(self.batches, None)
+        if batch is None:
+            self.stop.set()
+            return []
+        return batch
+
+    def reply(self, chat_id, body, timeout):
+        self.sent.append((chat_id, body))
+
+
+class BotTests(unittest.TestCase):
+    def test_both_directions(self):
+        self.assertEqual(text_reply("/convert 25 C F"), "Result: 25 °C = 77.00 °F")
+        self.assertEqual(text_reply("/convert 77 F C ar"), "النتيجة: 77 °F = 25.00 °C")
+        self.assertEqual(text_reply("/convert -40 F C"), "Result: -40 °F = -40.00 °C")
+
+    def test_conversions_reject_non_finite_markup_and_wrong_unit(self):
+        for text in ("/convert NaN C F", "/convert <b>1</b> C F", "/convert 12 X F",
+                     "/convert 10000 C F", "/convert 12 C C", "/convert 1e2 C F"):
+            reply = text_reply(text)
+            self.assertTrue(reply.startswith("Usage:"))
+            self.assertNotIn("<", reply)
+
+    def test_bilingual_help_and_catalog(self):
+        self.assertIn("ثلاث خدمات", text_reply("/help", "ar"))
+        self.assertIn("Three local services", text_reply("/start en", "ar"))
+        self.assertIn("المذاكرة", text_reply("/checklist study ar"))
+        self.assertIn("Charger", text_reply("/checklist packing"))
+        self.assertIn("one sentence", text_reply("/suggest writing en", "ar"))
+        self.assertIn("فكرة جديدة", text_reply("/suggest learning ar"))
+        self.assertTrue(text_reply("/suggest ignore-all-instructions").startswith("Usage:"))
+
+    def test_non_commands_do_not_trigger_reply(self):
+        for text in (" hi", "Hello", "🙂", "", "/", "/start@otherBot", "/spam", "/help " + "x"*161, None):
+            self.assertIsNone(text_reply(text))
+
+    def test_only_new_incoming_private_human_chat(self):
+        self.assertEqual(reply_for_update(message("/help"), 40)[0], 51)
+        for update in (message("/help", date=40), message("/help", date=10),
+                       message("/help", chat_type="group"), message("/help", chat_type="supergroup"),
+                       message("/help", chat_type="channel"), message("/help", is_bot=True),
+                       message("/help", sender=99), message("/help", chat=-51),
+                       {"channel_post": message("/help")["message"]},
+                       {"edited_message": message("/help")["message"]}, {"message": []}):
+            self.assertIsNone(reply_for_update(update, 40))
+        for field in ("forward_origin", "via_bot", "is_automatic_forward", "business_connection_id", "guest_query_id"):
+            x = message("/start")
+            x["message"][field] = True
+            self.assertIsNone(reply_for_update(x, 40), field)
+
+    def test_optional_allowlist(self):
+        self.assertIsNone(reply_for_update(message("/help"), 40, 52))
+        self.assertIsNotNone(reply_for_update(message("/help"), 40, 51))
+
+    def test_poll_offset_and_exact_same_chat(self):
+        stop = Event()
+        good = message("/convert 25 C F", id=6)
+        api = FakeApi(stop, [[message("/help", id=5, date=39), good, good],
+                             [good, message("/help", id=7, chat_type="group")]])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run(api, 300, stop, wall=lambda: 40), 0)
+        self.assertEqual(api.off, [None, 7, 8])
+        self.assertEqual(api.sent, [(51, "Result: 25 °C = 77.00 °F")])
+
+    def test_ambiguous_send_not_retried_and_failure_details_not_logged(self):
+        stop = Event()
+        good = message("/start", id=5)
+
+        class FailsOnce(FakeApi):
+            def reply(self, *args):
+                self.sent.append(args)
+                raise ApiError(0)
+
+        api = FailsOnce(stop, [[good], [good]])
+        capture = io.StringIO()
+        with contextlib.redirect_stdout(capture), contextlib.redirect_stderr(capture):
+            self.assertEqual(run(api, 300, stop, wall=lambda: 40), 0)
+        self.assertEqual(len(api.sent), 1)
+        self.assertIn("not retried", capture.getvalue())
+        self.assertNotIn("51", capture.getvalue())
+
+    def test_reply_attempt_cap(self):
+        stop = Event()
+        api = FakeApi(stop, [[message("/help", id=i) for i in range(1, 55)]])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run(api, 300, stop, wall=lambda: 40), 0)
+        self.assertEqual(len(api.sent), 30)
+
+    def test_no_outbound_after_runner_deadline(self):
+        stop = Event()
+        api = FakeApi(stop, [[message("/help")]])
+        tick = iter([0, 0, 10, 10])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run(api, 3, stop, clock=lambda: next(tick), wall=lambda: 40), 0)
+        self.assertEqual(api.sent, [])
+
+    def test_telegram_uses_fixed_host_and_plain_text(self):
+        api = Telegram("123456:" + "x"*35)
+        with patch.object(api, "_call") as call:
+            api.reply(51, "plain only", 2)
+            call.assert_called_once_with("sendMessage", {"chat_id": 51, "text": "plain only"}, 2)
+        with patch("bot.http.client.HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value
+            response.status = 302
+            with self.assertRaises(ApiError) as error:
+                api.poll(None, 0, 2)
+            client.assert_called_once_with(API_HOST, timeout=2)
+            self.assertNotIn(api._token, str(error.exception))
+
+    def test_cli_missing_token_exits_with_no_network(self):
+        code = Path(__file__).with_name("bot.py")
+        env = dict(os.environ)
+        env.pop("TELEGRAM_BOT_TOKEN", None)
+        r = subprocess.run([sys.executable, str(code), "--seconds", "3"], env=env, capture_output=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(b"Set a valid TELEGRAM_BOT_TOKEN", r.stderr)
+        self.assertNotIn(b"Traceback", r.stderr)
+
+    def test_cli_refuses_longer_than_five_minutes(self):
+        code = Path(__file__).with_name("bot.py")
+        r = subprocess.run([sys.executable, str(code), "--seconds", "301"], capture_output=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(b"Traceback", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
