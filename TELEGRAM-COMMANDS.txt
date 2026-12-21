@@ -1,0 +1,7 @@
+start - اختار اللغة | Choose language
+menu - قائمة الخدمات | Services
+language - تغيير اللغة | Change language
+convert - تحويل الحرارة | Convert temperature
+checklist - قوائم التجهيز | Checklists
+suggest - اقتراح أفكار | Idea prompts
+help - المساعدة | Help

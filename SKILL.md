@@ -13,3 +13,9 @@ description: Build or adapt a small bilingual Telegram bot with approved private
 6. **Evidence | وثّق النتيجة.** Distinguish offline tests, a live GitHub run starting, an actual Telegram reply, and verified shutdown. A queued run or successful offline test does not prove a live reply. Use cropped/redacted evidence. No deployment or publication follows automatically.
 
 Quick Arabic checklist: اتفق على الأوامر وحساب الاختبار أولاً؛ نفّذ الفحوص المحلية؛ شغّل الديمو يدوياً بعد الموافقة؛ تحقّق من الرد في الخاص ومن توقف التشغيل. تشغيل GitHub Actions مؤقت، وليس استضافة دائمة.
+
+## Telegram interface check | فحص زر الأوامر
+
+Register [the command list](TELEGRAM-COMMANDS.txt) via the verified BotFather `/setcommands` for the approved bot, or via the official Bot API `setMyCommands`. This native Menu button near the composer is different from inline service buttons. Open the bot’s private chat and click the native Menu to verify the registered items, even when the manual runner is stopped. The services themselves still need a running bot.
+
+سجّل الأوامر حتى يظهر زر قائمة تيليجرام قرب الكتابة. افحص الزر في المحادثة نفسها، ولا تعتبر الأزرار اللي تحت الرسالة دليل على ظهوره.
