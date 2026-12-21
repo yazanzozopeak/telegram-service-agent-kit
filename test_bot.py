@@ -8,7 +8,7 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
-from bot import API_HOST, ApiError, Telegram, reply_for_update, run, text_reply
+from bot import API_HOST, ApiError, LANGUAGE_PROMPT, Telegram, reply_for_update, run, text_reply
 
 
 def message(text, *, id=1, date=41, chat_type="private", sender=51, chat=51, is_bot=False):
@@ -74,6 +74,34 @@ class BotTests(unittest.TestCase):
             x["message"][field] = True
             self.assertIsNone(reply_for_update(x, 40), field)
 
+    def test_start_and_preselection_only_offer_languages(self):
+        languages = {}
+        for command in ("/start", "/convert 25 C F ar", "/help"):
+            _, body = reply_for_update(message(command), 40, languages=languages)
+            self.assertEqual(body["text"], LANGUAGE_PROMPT)
+            self.assertEqual([b["text"] for b in body["reply_markup"]["keyboard"][0]],
+                             ["العربية", "English"])
+        self.assertEqual(languages, {})
+
+    def test_language_reused_and_switchable_without_suffix(self):
+        languages = {}
+        def incoming(text):
+            return reply_for_update(message(text), 40, languages=languages)[1]
+        self.assertIn("ثلاث خدمات", incoming("العربية")["text"])
+        self.assertEqual(incoming("/convert 25 C F"), "النتيجة: 25 °C = 77.00 °F")
+        self.assertEqual(incoming("/convert 25 C F en"), "النتيجة: 25 °C = 77.00 °F")
+        self.assertEqual(incoming("/language")["text"], LANGUAGE_PROMPT)
+        self.assertIn("Three local services", incoming("English")["text"])
+        self.assertEqual(incoming("/convert 25 C F"), "Result: 25 °C = 77.00 °F")
+
+    def test_language_state_private_and_per_chat(self):
+        languages = {}
+        reply_for_update(message("العربية"), 40, languages=languages)
+        self.assertIsNone(reply_for_update(message("English", chat_type="group"), 40, languages=languages))
+        self.assertEqual(languages, {51: "ar"})
+        _, other = reply_for_update(message("/help", sender=55, chat=55), 40, languages=languages)
+        self.assertEqual(other["text"], LANGUAGE_PROMPT)
+
     def test_optional_allowlist(self):
         self.assertIsNone(reply_for_update(message("/help"), 40, 52))
         self.assertIsNotNone(reply_for_update(message("/help"), 40, 51))
@@ -81,12 +109,13 @@ class BotTests(unittest.TestCase):
     def test_poll_offset_and_exact_same_chat(self):
         stop = Event()
         good = message("/convert 25 C F", id=6)
-        api = FakeApi(stop, [[message("/help", id=5, date=39), good, good],
+        api = FakeApi(stop, [[message("/help", id=4, date=39), message("English", id=5), good, good],
                              [good, message("/help", id=7, chat_type="group")]])
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run(api, 300, stop, wall=lambda: 40), 0)
         self.assertEqual(api.off, [None, 7, 8])
-        self.assertEqual(api.sent, [(51, "Result: 25 °C = 77.00 °F")])
+        self.assertEqual(api.sent[0][1]["reply_markup"], {"remove_keyboard": True})
+        self.assertEqual(api.sent[1:], [(51, "Result: 25 °C = 77.00 °F")])
 
     def test_ambiguous_send_not_retried_and_failure_details_not_logged(self):
         stop = Event()
@@ -125,6 +154,10 @@ class BotTests(unittest.TestCase):
         with patch.object(api, "_call") as call:
             api.reply(51, "plain only", 2)
             call.assert_called_once_with("sendMessage", {"chat_id": 51, "text": "plain only"}, 2)
+        with patch.object(api, "_call") as call:
+            keyboard = {"keyboard": [[{"text": "العربية"}]]}
+            api.reply(51, {"text": "Choose", "reply_markup": keyboard}, 2)
+            call.assert_called_once_with("sendMessage", {"chat_id": 51, "text": "Choose", "reply_markup": keyboard}, 2)
         with patch("bot.http.client.HTTPSConnection") as client:
             response = client.return_value.getresponse.return_value
             response.status = 302

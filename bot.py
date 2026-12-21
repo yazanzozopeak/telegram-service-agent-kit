@@ -16,18 +16,18 @@ MAX_REPLIES = 30
 API_HOST = "api.telegram.org"
 HELP = {
     "en": (
-        "Three local services | ثلاث خدمات محلية\n"
+        "Three local services\n"
         "/convert 25 C F — temperature\n"
         "/checklist packing — checklist (packing or study)\n"
         "/suggest writing — local ideas (writing or learning)\n"
-        "Add en or ar to any command, e.g. /help ar. No messages are saved by this bot."
+        "Change language: /language. No message history is saved by this bot."
     ),
     "ar": (
         "أهلاً! ثلاث خدمات محلية:\n"
         "/convert 25 C F — تحويل الحرارة\n"
         "/checklist packing — قائمة تجهيز (packing أو study)\n"
         "/suggest writing — أفكار ثابتة (writing أو learning)\n"
-        "لتغيير لغة الرد أضف en أو ar بعد الأمر، مثل /help en. البوت لا يحفظ رسائلك."
+        "لتغيير اللغة: /language. البوت لا يحفظ سجلّ الرسائل."
     ),
 }
 CHECKLISTS = {
@@ -75,7 +75,18 @@ def text_reply(text, preferred="en"):
     return f"{'الاستخدام' if lang == 'ar' else 'Usage'}: {command} [{choices}]"
 
 
-def reply_for_update(update, started_at, allowed_chat=None):
+LANGUAGE_CHOICES = {"العربية": "ar", "English": "en"}
+LANGUAGE_PROMPT = "اختار لغتك | Choose your language"
+
+
+def language_prompt():
+    return {"text": LANGUAGE_PROMPT, "reply_markup": {
+        "keyboard": [[{"text": label} for label in LANGUAGE_CHOICES]],
+        "resize_keyboard": True, "one_time_keyboard": True,
+    }}
+
+
+def reply_for_update(update, started_at, allowed_chat=None, languages=None):
     if not isinstance(update, dict):
         return None
     msg = update.get("message")
@@ -94,9 +105,29 @@ def reply_for_update(update, started_at, allowed_chat=None):
         return None
     if "business_connection_id" in msg or "guest_query_id" in msg:
         return None
-    lang_code = sender.get("language_code")
-    lang = lang_code.lower().split("-")[0] if isinstance(lang_code, str) else "en"
-    answer = text_reply(msg.get("text"), lang)
+    text = msg.get("text")
+    if not isinstance(text, str) or len(text) > 160:
+        return None
+    if languages is None:
+        languages = {}
+    parts = text.split()
+    command = parts[0].lower() if parts and text.startswith("/") else None
+    if command in {"/start", "/language"}:
+        return chat_id, language_prompt()
+    if text in LANGUAGE_CHOICES:
+        lang = LANGUAGE_CHOICES[text]
+        languages[chat_id] = lang
+        return chat_id, {"text": HELP[lang], "reply_markup": {"remove_keyboard": True}}
+    if command not in {"/help", "/convert", "/checklist", "/suggest"}:
+        return None
+    lang = languages.get(chat_id)
+    if lang is None:
+        return chat_id, language_prompt()
+    # The chosen language controls the session. Legacy suffixes stay accepted
+    # as syntax to avoid breaking existing saved commands, but cannot switch it.
+    if len(parts) > 1 and parts[-1].lower() in HELP:
+        parts.pop()
+    answer = text_reply(" ".join(parts), lang)
     return (chat_id, answer) if answer else None
 
 
@@ -145,7 +176,10 @@ class Telegram:
 
     def reply(self, chat_id, text, timeout):
         # No parse_mode, links, user-supplied markup, or derived recipients.
-        self._call("sendMessage", {"chat_id": chat_id, "text": text}, timeout)
+        payload = {"chat_id": chat_id, "text": text}
+        if isinstance(text, dict):
+            payload = {"chat_id": chat_id, "text": text["text"], "reply_markup": text["reply_markup"]}
+        self._call("sendMessage", payload, timeout)
 
 
 class DemoDeadline(Exception):
@@ -155,6 +189,7 @@ class DemoDeadline(Exception):
 def run(api, seconds, stop, allowed_chat=None, *, clock=time.monotonic, wall=time.time):
     deadline, started_at = clock() + seconds, int(wall())
     offset, sent = None, 0
+    languages = {}
     print("Private Telegram demo ready. Send a new command now.", flush=True)
     while not stop.is_set() and sent < MAX_REPLIES:
         left = deadline - clock()
@@ -177,7 +212,7 @@ def run(api, seconds, stop, allowed_chat=None, *, clock=time.monotonic, wall=tim
             if offset is not None and update_id < offset:
                 continue
             offset = update_id + 1
-            reply = reply_for_update(update, started_at, allowed_chat)
+            reply = reply_for_update(update, started_at, allowed_chat, languages)
             left = deadline - clock()
             if left < 1:
                 break
