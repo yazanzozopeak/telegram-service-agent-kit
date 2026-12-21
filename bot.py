@@ -79,11 +79,75 @@ LANGUAGE_CHOICES = {"العربية": "ar", "English": "en"}
 LANGUAGE_PROMPT = "اختار لغتك | Choose your language"
 
 
+def inline(text, rows):
+    return {"text": text, "reply_markup": {"inline_keyboard": [
+        [{"text": title, "callback_data": key} for title, key in row] for row in rows
+    ]}}
+
+
 def language_prompt():
-    return {"text": LANGUAGE_PROMPT, "reply_markup": {
-        "keyboard": [[{"text": label} for label in LANGUAGE_CHOICES]],
-        "resize_keyboard": True, "one_time_keyboard": True,
-    }}
+    return inline(LANGUAGE_PROMPT, [[(title, "lang:" + code) for title, code in LANGUAGE_CHOICES.items()]])
+
+
+def services(lang):
+    labels = ("تحويل الحرارة", "قوائم التجهيز", "اقتراح أفكار", "تغيير اللغة") if lang == "ar" else (
+        "Convert temperature", "Checklists", "Idea prompts", "Change language")
+    keys = ("menu:convert", "menu:checklist", "menu:suggest", "menu:language")
+    return inline(HELP[lang], [[(label, key)] for label, key in zip(labels, keys)])
+
+
+def button_result(data, lang):
+    ar = lang == "ar"
+    back = ("رجوع للخدمات" if ar else "Back to services", "menu:home")
+    if data == "menu:home":
+        return services(lang)
+    if data == "menu:convert":
+        text = ("اكتب درجة الحرارة ووحدتها، مثال: /convert 30 C F" if ar
+                else "Type the value and units, for example: /convert 30 C F")
+        return inline(text, [[("جرّب 30 °C" if ar else "Try 30 °C", "run:convert")], [back]])
+    if data == "menu:checklist":
+        return inline("أي قائمة بدك؟" if ar else "Choose a checklist:", [
+            [("السفر" if ar else "Packing", "run:packing"), ("المذاكرة" if ar else "Study", "run:study")], [back]])
+    if data == "menu:suggest":
+        return inline("عن شو بدك فكرة؟" if ar else "Choose an idea topic:", [
+            [("الكتابة" if ar else "Writing", "run:writing"), ("التعلّم" if ar else "Learning", "run:learning")], [back]])
+    if data == "run:convert":
+        return inline(text_reply("/convert 30 C F", lang), [[back]])
+    if data in ("run:packing", "run:study"):
+        return inline(CHECKLISTS[data[4:]][lang], [[back]])
+    if data in ("run:writing", "run:learning"):
+        return inline(SUGGESTIONS[data[4:]][lang], [[back]])
+    return None
+
+
+def callback_reply(update, started_at, allowed_chat, languages):
+    query = update.get("callback_query")
+    if not isinstance(query, dict):
+        return None
+    sender, msg, data, qid = (query.get(k) for k in ("from", "message", "data", "id"))
+    if not isinstance(sender, dict) or not isinstance(msg, dict) or not isinstance(data, str) or len(data) > 30:
+        return None
+    if not isinstance(qid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", qid):
+        return None
+    chat, date = msg.get("chat"), msg.get("date")
+    if not isinstance(chat, dict):
+        return None
+    chat_id, sender_id = chat.get("id"), sender.get("id")
+    if (chat.get("type") != "private" or sender.get("is_bot") is not False or
+            type(chat_id) is not int or chat_id <= 0 or type(sender_id) is not int or sender_id != chat_id or
+            (allowed_chat is not None and chat_id != allowed_chat) or type(date) is not int or date <= started_at):
+        return None
+    if data in ("lang:ar", "lang:en"):
+        lang = data[5:]
+        languages[chat_id] = lang
+        return qid, chat_id, services(lang)
+    if data == "menu:language":
+        return qid, chat_id, language_prompt()
+    lang = languages.get(chat_id)
+    response = button_result(data, lang or "en")
+    if response is None:
+        return None
+    return qid, chat_id, response if lang else language_prompt()
 
 
 def reply_for_update(update, started_at, allowed_chat=None, languages=None):
@@ -117,12 +181,14 @@ def reply_for_update(update, started_at, allowed_chat=None, languages=None):
     if text in LANGUAGE_CHOICES:
         lang = LANGUAGE_CHOICES[text]
         languages[chat_id] = lang
-        return chat_id, {"text": HELP[lang], "reply_markup": {"remove_keyboard": True}}
-    if command not in {"/help", "/convert", "/checklist", "/suggest"}:
+        return chat_id, services(lang)
+    if command not in {"/help", "/menu", "/convert", "/checklist", "/suggest"}:
         return None
     lang = languages.get(chat_id)
     if lang is None:
         return chat_id, language_prompt()
+    if command in {"/menu", "/help"}:
+        return chat_id, services(lang)
     # The chosen language controls the session. Legacy suffixes stay accepted
     # as syntax to avoid breaking existing saved commands, but cannot switch it.
     if len(parts) > 1 and parts[-1].lower() in HELP:
@@ -166,7 +232,7 @@ class Telegram:
             conn.close()
 
     def poll(self, offset, seconds, timeout):
-        payload = {"allowed_updates": ["message"], "limit": 20, "timeout": seconds}
+        payload = {"allowed_updates": ["message", "callback_query"], "limit": 20, "timeout": seconds}
         if offset is not None:
             payload["offset"] = offset
         result = self._call("getUpdates", payload, timeout)
@@ -180,6 +246,9 @@ class Telegram:
         if isinstance(text, dict):
             payload = {"chat_id": chat_id, "text": text["text"], "reply_markup": text["reply_markup"]}
         self._call("sendMessage", payload, timeout)
+
+    def acknowledge(self, callback_id, timeout):
+        self._call("answerCallbackQuery", {"callback_query_id": callback_id}, timeout)
 
 
 class DemoDeadline(Exception):
@@ -212,13 +281,22 @@ def run(api, seconds, stop, allowed_chat=None, *, clock=time.monotonic, wall=tim
             if offset is not None and update_id < offset:
                 continue
             offset = update_id + 1
-            reply = reply_for_update(update, started_at, allowed_chat, languages)
+            cb = callback_reply(update, started_at, allowed_chat, languages)
+            reply = (cb[1], cb[2]) if cb else reply_for_update(update, started_at, allowed_chat, languages)
             left = deadline - clock()
             if left < 1:
                 break
             if reply:
                 # Count attempts; don't repeat a send when the result is ambiguous.
                 sent += 1
+                if cb:
+                    try:
+                        api.acknowledge(cb[0], min(2, left))
+                    except ApiError:
+                        pass
+                    left = deadline - clock()
+                    if left < 1:
+                        break
                 try:
                     api.reply(*reply, min(5, left))
                 except ApiError:

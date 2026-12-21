@@ -11,7 +11,7 @@ A bilingual, private-chat Telegram demo using Python’s standard library. GitHu
 | `/checklist packing` | Show a local list for `packing` or `study`. |
 | `/suggest writing` | Show a local prompt for `writing` or `learning`. |
 
-On `/start`, tap **العربية** or **English**. Commands can stay in Latin characters with no language suffix. Use `/language` to switch. The selection stays in memory for this demo run only and is not logged or stored permanently.
+On `/start`, tap **العربية** or **English**. A tappable service menu appears inside the message. Use `/menu` to show it again. Commands can stay in Latin characters with no language suffix. Use `/language` to switch. The selection stays in memory for this demo run only and is not logged or stored permanently.
 
 ## Offline first
 

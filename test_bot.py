@@ -8,7 +8,7 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
-from bot import API_HOST, ApiError, LANGUAGE_PROMPT, Telegram, reply_for_update, run, text_reply
+from bot import API_HOST, ApiError, LANGUAGE_PROMPT, Telegram, callback_reply, reply_for_update, run, text_reply
 
 
 def message(text, *, id=1, date=41, chat_type="private", sender=51, chat=51, is_bot=False):
@@ -79,7 +79,7 @@ class BotTests(unittest.TestCase):
         for command in ("/start", "/convert 25 C F ar", "/help"):
             _, body = reply_for_update(message(command), 40, languages=languages)
             self.assertEqual(body["text"], LANGUAGE_PROMPT)
-            self.assertEqual([b["text"] for b in body["reply_markup"]["keyboard"][0]],
+            self.assertEqual([b["text"] for b in body["reply_markup"]["inline_keyboard"][0]],
                              ["العربية", "English"])
         self.assertEqual(languages, {})
 
@@ -102,6 +102,49 @@ class BotTests(unittest.TestCase):
         _, other = reply_for_update(message("/help", sender=55, chat=55), 40, languages=languages)
         self.assertEqual(other["text"], LANGUAGE_PROMPT)
 
+    @staticmethod
+    def callback(data, *, chat=51, sender=51, date=41, chat_type="private", update_id=8):
+        return {"update_id": update_id, "callback_query": {
+            "id": "129815", "data": data, "from": {"id": sender, "is_bot": False},
+            "message": {"date": date, "chat": {"id": chat, "type": chat_type}},
+        }}
+
+    def test_visible_language_and_service_buttons(self):
+        store = {}
+        result = callback_reply(self.callback("lang:ar"), 40, None, store)
+        self.assertEqual(store, {51: "ar"})
+        self.assertEqual(result[1], 51)
+        self.assertEqual([row[0]["text"] for row in result[2]["reply_markup"]["inline_keyboard"]],
+                         ["تحويل الحرارة", "قوائم التجهيز", "اقتراح أفكار", "تغيير اللغة"])
+        reply = callback_reply(self.callback("menu:checklist"), 40, None, store)[2]
+        self.assertIn("السفر", str(reply))
+        text = callback_reply(self.callback("run:packing"), 40, None, store)[2]["text"]
+        self.assertIn("الشاحن", text)
+        self.assertIn("Convert temperature", str(callback_reply(self.callback("lang:en"), 40, None, store)))
+
+    def test_callback_group_mismatch_stale_and_unknown_are_ignored(self):
+        store = {51: "ar"}
+        for cb in (self.callback("menu:convert", chat_type="group"), self.callback("menu:convert", sender=99),
+                   self.callback("menu:convert", date=40), self.callback("https://example.com"),
+                   self.callback("run:private")):
+            self.assertIsNone(callback_reply(cb, 40, None, store))
+        self.assertIsNone(callback_reply(self.callback("lang:en"), 40, 55, store))
+        self.assertEqual(store, {51: "ar"})
+
+    def test_poller_handles_real_callback_shape_and_acks_once(self):
+        class WithButtons(FakeApi):
+            acked = []
+            def acknowledge(self, ident, timeout):
+                self.acked.append(ident)
+        stop = Event()
+        tap = self.callback("lang:ar")
+        api = WithButtons(stop, [[tap, tap]])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run(api, 300, stop, wall=lambda: 40), 0)
+        self.assertEqual(api.acked, ["129815"])
+        self.assertEqual(len(api.sent), 1)
+        self.assertEqual(api.sent[0][0], 51)
+
     def test_optional_allowlist(self):
         self.assertIsNone(reply_for_update(message("/help"), 40, 52))
         self.assertIsNotNone(reply_for_update(message("/help"), 40, 51))
@@ -114,7 +157,7 @@ class BotTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run(api, 300, stop, wall=lambda: 40), 0)
         self.assertEqual(api.off, [None, 7, 8])
-        self.assertEqual(api.sent[0][1]["reply_markup"], {"remove_keyboard": True})
+        self.assertIn("inline_keyboard", api.sent[0][1]["reply_markup"])
         self.assertEqual(api.sent[1:], [(51, "Result: 25 °C = 77.00 °F")])
 
     def test_ambiguous_send_not_retried_and_failure_details_not_logged(self):
