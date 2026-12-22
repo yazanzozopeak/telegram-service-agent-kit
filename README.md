@@ -33,3 +33,9 @@ This checks synthetic updates and a mock polling transport. It does not send any
 The runner sends only after a supported, newly received private command; old queued messages, groups, forwarded messages and unsupported text are ignored. Logs contain no token, incoming text or chat IDs. The bot does not persist chat data; Telegram itself still processes and retains chat messages under its own policies. A failed send is not automatically retried. If a token is exposed, revoke it using BotFather and replace the repository secret.
 
 See the [Telegram Bot API](https://core.telegram.org/bots/api#getupdates) for polling behavior and the [GitHub Actions secrets guide](https://docs.github.com/actions/security-guides/using-secrets-in-github-actions) for credential handling.
+
+## Related ZoZoPeak projects | مشاريع ZoZoPeak المرتبطة
+
+- [Agent Skills Lab — reusable workflow skills](https://github.com/yazanzozopeak/agent-skills-lab)
+- [Public project directory | دليل جميع المشاريع العامة](https://github.com/yazanzozopeak/zozopeak-tools-showcase/blob/main/PROJECTS.md)
+
